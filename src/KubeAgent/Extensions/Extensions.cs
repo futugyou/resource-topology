@@ -21,9 +21,8 @@ public static class Extensions
         }
         else
         {
-            endpointConfiguration.EnableOpenTelemetry();
             endpointConfiguration.EnableOutbox();
-            var connectionString = builder.Configuration.GetConnectionString("rabbitmq");
+            var connectionString = builder.Configuration.GetConnectionString("rabbitmq")!;
             var transport = new RabbitMQTransport(RoutingTopology.Conventional(QueueType.Quorum), connectionString)
             {
                 TransportTransactionMode = TransportTransactionMode.ReceiveOnly
@@ -39,7 +38,7 @@ public static class Extensions
             endpointConfiguration.EnableInstallers();
         }
 
-        builder.UseNServiceBus(endpointConfiguration);
+        builder.Services.AddNServiceBusEndpoint(endpointConfiguration);
         #endregion
 
         builder.Services.AddAutoMapper(cfg => { }, typeof(Program));

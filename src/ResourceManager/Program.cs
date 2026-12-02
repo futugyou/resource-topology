@@ -5,7 +5,6 @@ if (Assembly.GetEntryAssembly()?.GetName().Name != "GetDocument.Insider")
 {
     #region NServiceBus
     var endpointConfiguration = new EndpointConfiguration("resource-manager");
-    endpointConfiguration.EnableOpenTelemetry();
     #endregion
 
     builder.AddServiceDefaults();
@@ -17,10 +16,9 @@ if (Assembly.GetEntryAssembly()?.GetName().Name != "GetDocument.Insider")
 
     endpointConfiguration.UseSerialization<SystemJsonSerializer>();
     endpointConfiguration.EnableInstallers();
-    builder.UseNServiceBus(endpointConfiguration);
+    builder.Services.AddNServiceBusEndpoint(endpointConfiguration);
     #endregion
 }
-
 
 builder.Services.AddOpenApi();
 

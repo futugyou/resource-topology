@@ -13,7 +13,7 @@ var awsDB = builder.ExecutionContext.IsRunMode
     ? mongo.AddDatabase("Mongodb")
     : builder.AddConnectionString("Mongodb");
 
-var awsProject = builder.AddProject<Projects.AwsAgent>("aws-agent")
+var awsProject = builder.AddDotnetProject("aws-agent","../AwsAgent")
 .WithReference(awsDB)
 .WaitFor(awsDB)
 .WithEnvironment("DaprSupported", daprSupported);
@@ -44,7 +44,7 @@ if (daprSupported == "true")
     );
 }
 
-var kubeProject = builder.AddProject<Projects.KubeAgent>("k8s")
+var kubeProject = builder.AddDotnetProject("k8s", "../KubeAgent")
 .WithEnvironment("DaprSupported", daprSupported);
 
 DaprSidecarOptions kubeSidecarOptions = new()
@@ -66,7 +66,7 @@ else
 }
 
 
-var managerProject = builder.AddProject<Projects.ResourceManager>("resource-manager")
+var managerProject = builder.AddDotnetProject("resource-manager", "../ResourceManager")
 .WithReference(rabbitmq)
 .WaitFor(rabbitmq)
 .WithEnvironment("DaprSupported", daprSupported);
