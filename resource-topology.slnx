@@ -1,7 +1,8 @@
-﻿<Solution>
+<Solution>
   <Folder Name="/src/">
     <Project Path="src/AppHost/AppHost.csproj" />
     <Project Path="src/AwsAgent/AwsAgent.csproj" />
+    <Project Path="src/Courtyard/Courtyard.csproj" />
     <Project Path="src/KubeAgent/KubeAgent.csproj" />
     <Project Path="src/ResourceContracts/ResourceContracts.csproj" />
     <Project Path="src/ResourceManager/ResourceManager.csproj" />
