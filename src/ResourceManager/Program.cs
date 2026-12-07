@@ -10,7 +10,7 @@ if (Assembly.GetEntryAssembly()?.GetName().Name != "GetDocument.Insider")
     builder.AddServiceDefaults();
 
     #region NServiceBus
-    var connectionString = builder.Configuration.GetConnectionString("rabbitmq");
+    var connectionString = builder.Configuration.GetConnectionString("rabbitmq")!;
     var transport = new RabbitMQTransport(RoutingTopology.Conventional(QueueType.Quorum), connectionString);
     var routing = endpointConfiguration.UseTransport(transport);
 
