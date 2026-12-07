@@ -1,6 +1,6 @@
-using System.Text;
-
 namespace Courtyard.Services.Route53;
+
+using System.Text;
 
 public static class Route53RecordName
 {
