@@ -2,7 +2,6 @@ namespace Courtyard.Services.Route53;
 
 public class Route53Pagination
 {
-
     public record Page<T>(List<T> Items, string NextMarker, T? NextItem)
     {
         public bool IsTruncated()

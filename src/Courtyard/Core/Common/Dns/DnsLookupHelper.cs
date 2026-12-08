@@ -278,7 +278,7 @@ public class DnsLookupHelper
         }
 
         string trimmed = target.Trim();
-        return trimmed.EndsWith(".", StringComparison.Ordinal)
+        return trimmed.EndsWith('.', StringComparison.Ordinal)
             ? trimmed[..^1]
             : trimmed;
     }

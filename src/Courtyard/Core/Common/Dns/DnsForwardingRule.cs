@@ -63,7 +63,7 @@ public record DnsForwardingRule
             return "";
         }
         var normalized = name.Trim().ToLower();
-        while (normalized.EndsWith("."))
+        while (normalized.EndsWith('.'))
         {
             normalized = normalized[..^1];
         }
