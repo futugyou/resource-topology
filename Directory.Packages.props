@@ -53,9 +53,9 @@
     <PackageVersion Include="CommunityToolkit.Aspire.Hosting.Dapr" Version="13.0.0" />
 
     <!-- AWS -->    
-    <PackageVersion Include="AWSSDK.ConfigService" Version="4.1.1.1" />
-    <PackageVersion Include="AWSSDK.Extensions.NETCore.Setup" Version="4.1.0.4" />
-    <PackageVersion Include="AWSSDK.IdentityManagement" Version="4.1.5" />
+    <PackageVersion Include="AWSSDK.ConfigService" Version="4.1.1.2" />
+    <PackageVersion Include="AWSSDK.Extensions.NETCore.Setup" Version="4.1.0.5" />
+    <PackageVersion Include="AWSSDK.IdentityManagement" Version="4.1.5.1" />
 
     
     <PackageVersion Include="Polly.Core" Version="8.9.1" />
