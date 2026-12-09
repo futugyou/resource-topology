@@ -32,7 +32,7 @@
     <PackageVersion Include="Microsoft.Extensions.Hosting" Version="11.0.0" />
 
     <!-- OpenApi -->
-    <PackageVersion Include="Microsoft.AspNetCore.OpenApi" Version="11.0.0" />
+    <PackageVersion Include="Microsoft.AspNetCore.OpenApi" Version="11.0.1" />
     <PackageVersion Include="Swashbuckle.AspNetCore.SwaggerUi" Version="11.0.1" />
     <PackageVersion Include="Swashbuckle.AspNetCore" Version="11.0.1" />
     <PackageVersion Include="Microsoft.Extensions.ApiDescription.Server" Version="11.0.0" />
