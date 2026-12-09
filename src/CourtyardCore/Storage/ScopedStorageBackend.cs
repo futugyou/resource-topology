@@ -1,5 +1,3 @@
-using System.Security.Principal;
-
 namespace CourtyardCore.Storage;
 
 public delegate string ScopeSupplier();
@@ -33,7 +31,7 @@ public class ScopedStorageBackend<V> : StorageBackendBase<string, V>, IStorageBa
     private readonly string defaultScope;
     private readonly SemaphoreSlim _migrationGate = new(1, 1);
 
-    private ScopedStorageBackend(IStorageBackend<string, V> storageBackend, IScopeKeyCodec codec, ScopeSupplier currentScope, string defaultScope)
+    public ScopedStorageBackend(IStorageBackend<string, V> storageBackend, IScopeKeyCodec codec, ScopeSupplier currentScope, string defaultScope)
     {
         this.storageBackend = storageBackend ?? throw new ArgumentNullException(nameof(storageBackend));
         this.codec = codec ?? throw new ArgumentNullException(nameof(codec));
