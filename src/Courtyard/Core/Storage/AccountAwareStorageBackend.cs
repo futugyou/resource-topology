@@ -10,7 +10,7 @@ public class AccountAwareStorageBackend<V>(IStorageBackend<string, V> storageBac
 {
     private readonly ILogger<AccountAwareStorageBackend<V>> _logger = logger;
     private readonly ConcurrentDictionary<string, byte> _ownerAccounts = new();
-    private readonly Lock _ownerLock = new();
+    private readonly SemaphoreSlim _migrationGate = new(1, 1);
     private volatile bool _trackingOwners;
     private volatile bool _ownersComplete;
 
@@ -103,7 +103,7 @@ public class AccountAwareStorageBackend<V>(IStorageBackend<string, V> storageBac
         return await store.ScanAsync(keyFilter, token);
     }
 
-    private string OwnerOf(String rawKey)
+    private string OwnerOf(string rawKey)
     {
         return HasAccountPrefix(rawKey) ? rawKey[..12] : defaultAccountId;
     }
@@ -322,5 +322,244 @@ public class AccountAwareStorageBackend<V>(IStorageBackend<string, V> storageBac
         {
             await AddOwnersFromKeysAsync(token);
         }
+    }
+
+    public async Task<IList<V>> ScanAllAccountsAsync(CancellationToken token = default)
+    {
+        return await storageBackend.ScanAsync(k => true, token);
+    }
+
+    public async Task<bool> IsEmptyInAllAccountsAsync(CancellationToken token = default)
+    {
+        return await storageBackend.IsEmptyAsync(token);
+    }
+
+    public async Task<int> DeleteAllAccountsMatchingAsync(Func<V, bool> valueFilter, CancellationToken token = default)
+    {
+        int removed = 0;
+        foreach (var rawKey in await storageBackend.KeysAsync(token))
+        {
+            var value = await storageBackend.GetAsync(rawKey, token);
+            if (value == null || !valueFilter(value))
+            {
+                continue;
+            }
+            await storageBackend.DeleteAsync(rawKey, token);
+            removed++;
+        }
+        return removed;
+    }
+
+
+    public async Task<Dictionary<string, V>> ScanAllAccountsWithRawKeysAsync(CancellationToken token = default)
+    {
+        var result = new Dictionary<string, V>();
+        foreach (var rawKey in await storageBackend.KeysAsync(token))
+        {
+            var value = await storageBackend.GetAsync(rawKey, token);
+            if (value != null)
+            {
+                result[rawKey] = value;
+            }
+        }
+        return result;
+    }
+
+    public async Task ForEachKeyInAllAccountsAsync(Action<string, string> accountAndKey, CancellationToken token = default)
+    {
+        foreach (var rawKey in await storageBackend.KeysAsync(token))
+        {
+            accountAndKey(OwnerOf(rawKey), HasAccountPrefix(rawKey) ? rawKey[13..] : rawKey);
+        }
+    }
+
+    private async Task MigrateLegacyEntriesCoreAsync(
+    string accountId,
+    Func<string, bool> legacyKeyFilter,
+    Func<string, V, string> destinationKey,
+    Func<V, bool> legacyOwner,
+    CancellationToken token)
+    {
+        var keys = await storageBackend.KeysAsync(token).ConfigureAwait(false);
+        foreach (var rawKey in keys)
+        {
+            token.ThrowIfCancellationRequested();
+
+            var prefixed = HasAccountPrefix(rawKey);
+            if (!accountId.Equals(OwnerOf(rawKey)))
+            {
+                continue;
+            }
+
+            var logicalKey = prefixed ? rawKey[13..] : rawKey;
+            if (!legacyKeyFilter(logicalKey))
+            {
+                continue;
+            }
+
+            var value = await storageBackend.GetAsync(rawKey, token).ConfigureAwait(false);
+            if (value == null || !legacyOwner(value))
+            {
+                continue;
+            }
+
+            var newLogicalKey = destinationKey(logicalKey, value);
+            if (newLogicalKey == null)
+            {
+                continue;
+            }
+
+            var destination = accountId + "/" + newLogicalKey;
+            if (!destination.Equals(rawKey))
+            {
+                var item = await storageBackend.GetAsync(destination, token).ConfigureAwait(false);
+                if (item == null)
+                {
+                    await storageBackend.PutAsync(destination, value, token).ConfigureAwait(false);
+                    await ScopeWrittenAsync(accountId, token).ConfigureAwait(false);
+                }
+                else
+                {
+                    _logger.LogInformation(
+                        "Legacy storage migration skipped stale value at {rawKey}; destination {destination} already exists",
+                        rawKey,
+                        destination);
+                }
+
+                await storageBackend.DeleteAsync(rawKey, token).ConfigureAwait(false);
+            }
+        }
+    }
+
+    public async Task MigrateLegacyEntriesAsync(
+        string accountId,
+        Func<string, bool> legacyKeyFilter,
+        Func<V, string> destinationKey,
+        Func<V, bool> legacyOwner,
+        CancellationToken token = default)
+    {
+        await _migrationGate.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            await MigrateLegacyEntriesCoreAsync(
+                accountId,
+                legacyKeyFilter,
+                (_, value) => destinationKey(value),
+                legacyOwner,
+                token).ConfigureAwait(false);
+        }
+        finally
+        {
+            _migrationGate.Release();
+        }
+    }
+
+    public async Task MoveLegacyEntriesToTheDefaultAccountAsync(CancellationToken token = default)
+    {
+        await _migrationGate.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            await MigrateLegacyEntriesCoreAsync(
+                defaultAccountId,
+                _ => true,
+                (key, _) => key,
+                _ => true,
+                token).ConfigureAwait(false);
+        }
+        finally
+        {
+            _migrationGate.Release();
+        }
+    }
+
+    public Task MigrateLegacyEntriesInAllAccountsAsync(
+        Func<string, bool> legacyKeyFilter,
+        Func<V, string> destinationKey,
+        CancellationToken token = default)
+    {
+        return MigrateLegacyEntriesInAllAccountsAsync(
+            legacyKeyFilter,
+            destinationKey,
+            (_, _) => true,
+            token);
+    }
+
+    public async Task MigrateLegacyEntriesInAllAccountsAsync(
+        Func<string, bool> legacyKeyFilter,
+        Func<V, string> destinationKey,
+        Func<string, V, bool> legacyOwner,
+        CancellationToken token = default)
+    {
+        await _migrationGate.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            var keys = await storageBackend.KeysAsync(token).ConfigureAwait(false);
+            var accounts = new HashSet<string>();
+            foreach (var rawKey in keys)
+            {
+                accounts.Add(OwnerOf(rawKey));
+            }
+
+            foreach (var accountId in accounts)
+            {
+                await MigrateLegacyEntriesCoreAsync(
+                    accountId,
+                    legacyKeyFilter,
+                    (_, value) => destinationKey(value),
+                    value => legacyOwner(accountId, value),
+                    token).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            _migrationGate.Release();
+        }
+    }
+
+    public async Task MigrateLegacyEntriesToRegionsAsync(
+            Func<string, bool> legacyKeyFilter,
+            string defaultRegion,
+            Func<string, V, ISet<string>> regionsUsing,
+            Func<string, V, string> keyIn,
+            Func<V, V> copy,
+            CancellationToken token = default)
+    {
+        foreach (var entry in await ScanAllAccountEntriesAsync(legacyKeyFilter, token))
+        {
+            foreach (var region in regionsUsing(entry.AccountId, entry.Value))
+            {
+                var key = keyIn(region, entry.Value);
+                if (!region.Equals(defaultRegion) && key != null)
+                {
+                    var item = await GetForAccountAsync(entry.AccountId, key, token);
+                    if (item != null)
+                    {
+                        await PutForAccountAsync(entry.AccountId, key, copy(entry.Value), token);
+                    }
+
+                }
+            }
+        }
+        await MigrateLegacyEntriesInAllAccountsAsync(legacyKeyFilter, value => keyIn(defaultRegion, value), token);
+    }
+
+    public async Task<IDictionary<string, V>> ScanAllAccountsAsMapAsync(CancellationToken token = default)
+    {
+        var result = new Dictionary<string, V>();
+        foreach (var rawKey in await storageBackend.KeysAsync(token))
+        {
+            var slash = rawKey.IndexOf('/');
+            if (slash < 0)
+            {
+                continue;
+            }
+            var logicalKey = rawKey[(slash + 1)..];
+            var item = await storageBackend.GetAsync(rawKey, token);
+            if (item != null)
+            {
+                result[logicalKey] = item;
+            }
+        }
+        return result;
     }
 }
