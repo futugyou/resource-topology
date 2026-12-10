@@ -4,7 +4,7 @@ public delegate string ScopeSupplier();
 
 public static class ScopeSuppliers
 {
-    public static Func<string> Fixed(string scope)
+    public static ScopeSupplier Fixed(string scope)
     {
         ArgumentNullException.ThrowIfNull(scope);
         return () => scope;
@@ -190,6 +190,11 @@ public class ScopedStorageBackend<V> : StorageBackendBase<string, V>, IStorageBa
         {
             await ScopeWrittenAsync(scope, token);
         }
+    }
+
+    public string CurrentScope()
+    {
+        return currentScope();
     }
 
     private sealed class ScopeView(ScopedStorageBackend<V> outer, string scope) : StorageBackendBase<string, V>, IStorageBackend<string, V>

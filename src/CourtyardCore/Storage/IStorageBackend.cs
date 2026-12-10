@@ -26,67 +26,59 @@ public record StorageBatch<K, V>(IDictionary<K, V> Puts, HashSet<K> Deletes) whe
 
 public interface IStorageBackend<TKey, TValue> where TKey : notnull
 {
-    ValueTask PutAsync(TKey key, TValue value, CancellationToken cancellationToken = default);
-    ValueTask PutAllAsync(IDictionary<TKey, TValue> entries, CancellationToken cancellationToken = default);
-    ValueTask PutAllAtomicallyAsync(IDictionary<TKey, TValue> entries, CancellationToken cancellationToken = default);
+    ValueTask PutAsync(TKey key, TValue value, CancellationToken token = default);
+    ValueTask PutAllAsync(IDictionary<TKey, TValue> entries, CancellationToken token = default);
+    ValueTask PutAllAtomicallyAsync(IDictionary<TKey, TValue> entries, CancellationToken token = default);
 
-    ValueTask<TValue?> GetAsync(TKey key, CancellationToken cancellationToken = default);
-    ValueTask DeleteAsync(TKey key, CancellationToken cancellationToken = default);
-    ValueTask DeleteAllAtomicallyAsync(IEnumerable<TKey> keys, CancellationToken cancellationToken = default);
-    ValueTask ApplyAsync(StorageBatch<TKey, TValue> batch, CancellationToken cancellationToken = default);
+    ValueTask<TValue?> GetAsync(TKey key, CancellationToken token = default);
+    ValueTask DeleteAsync(TKey key, CancellationToken token = default);
+    ValueTask DeleteAllAtomicallyAsync(IEnumerable<TKey> keys, CancellationToken token = default);
+    ValueTask ApplyAsync(StorageBatch<TKey, TValue> batch, CancellationToken token = default);
 
-    ValueTask<IList<TValue>> ScanAsync(Func<TKey, bool> keyFilter, CancellationToken cancellationToken = default);
-    ValueTask<ISet<TKey>> KeysAsync(CancellationToken cancellationToken = default);
-    ValueTask<bool> IsEmptyAsync(CancellationToken cancellationToken = default);
+    ValueTask<IList<TValue>> ScanAsync(Func<TKey, bool> keyFilter, CancellationToken token = default);
+    ValueTask<ISet<TKey>> KeysAsync(CancellationToken token = default);
+    ValueTask<bool> IsEmptyAsync(CancellationToken token = default);
 
-    ValueTask CheckpointAsync(CancellationToken cancellationToken = default);
-    ValueTask FlushAsync(CancellationToken cancellationToken = default);
-    ValueTask LoadAsync(CancellationToken cancellationToken = default);
-    ValueTask ClearAsync(CancellationToken cancellationToken = default);
+    ValueTask CheckpointAsync(CancellationToken token = default);
+    ValueTask FlushAsync(CancellationToken token = default);
+    ValueTask LoadAsync(CancellationToken token = default);
+    ValueTask ClearAsync(CancellationToken token = default);
 }
 
 public abstract class StorageBackendBase<TKey, TValue> : IStorageBackend<TKey, TValue>
     where TKey : notnull
 {
-    public abstract ValueTask PutAsync(TKey key, TValue value, CancellationToken cancellationToken = default);
-    public abstract ValueTask<TValue?> GetAsync(TKey key, CancellationToken cancellationToken = default);
-    public abstract ValueTask DeleteAsync(TKey key, CancellationToken cancellationToken = default);
-    public abstract ValueTask<IList<TValue>> ScanAsync(Func<TKey, bool> keyFilter, CancellationToken cancellationToken = default);
-    public abstract ValueTask<ISet<TKey>> KeysAsync(CancellationToken cancellationToken = default);
-    public abstract ValueTask FlushAsync(CancellationToken cancellationToken = default);
-    public abstract ValueTask LoadAsync(CancellationToken cancellationToken = default);
-    public abstract ValueTask ClearAsync(CancellationToken cancellationToken = default);
+    public abstract ValueTask PutAsync(TKey key, TValue value, CancellationToken token = default);
+    public abstract ValueTask<TValue?> GetAsync(TKey key, CancellationToken token = default);
+    public abstract ValueTask DeleteAsync(TKey key, CancellationToken token = default);
+    public abstract ValueTask<IList<TValue>> ScanAsync(Func<TKey, bool> keyFilter, CancellationToken token = default);
+    public abstract ValueTask<ISet<TKey>> KeysAsync(CancellationToken token = default);
+    public abstract ValueTask FlushAsync(CancellationToken token = default);
+    public abstract ValueTask LoadAsync(CancellationToken token = default);
+    public abstract ValueTask ClearAsync(CancellationToken token = default);
 
-    public virtual async ValueTask PutAllAsync(
-        IDictionary<TKey, TValue> entries,
-        CancellationToken cancellationToken = default)
+    public virtual async ValueTask PutAllAsync(IDictionary<TKey, TValue> entries, CancellationToken token = default)
     {
         foreach (var pair in entries)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            await PutAsync(pair.Key, pair.Value, cancellationToken).ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
+            await PutAsync(pair.Key, pair.Value, token).ConfigureAwait(false);
         }
     }
 
-    public virtual ValueTask PutAllAtomicallyAsync(
-        IDictionary<TKey, TValue> entries,
-        CancellationToken cancellationToken = default)
+    public virtual ValueTask PutAllAtomicallyAsync(IDictionary<TKey, TValue> entries, CancellationToken token = default)
     {
-        return ApplyAsync(StorageBatch<TKey, TValue>.FromPuts(entries), cancellationToken);
+        return ApplyAsync(StorageBatch<TKey, TValue>.FromPuts(entries), token);
     }
 
-    public virtual ValueTask DeleteAllAtomicallyAsync(
-        IEnumerable<TKey> keys,
-        CancellationToken cancellationToken = default)
+    public virtual ValueTask DeleteAllAtomicallyAsync(IEnumerable<TKey> keys, CancellationToken token = default)
     {
-        return ApplyAsync(StorageBatch<TKey, TValue>.FromDeletes(keys), cancellationToken);
+        return ApplyAsync(StorageBatch<TKey, TValue>.FromDeletes(keys), token);
     }
 
-    public virtual ValueTask ApplyAsync(
-        StorageBatch<TKey, TValue> batch,
-        CancellationToken cancellationToken = default)
+    public virtual ValueTask ApplyAsync(StorageBatch<TKey, TValue> batch, CancellationToken token = default)
     {
-        cancellationToken.ThrowIfCancellationRequested();
+        token.ThrowIfCancellationRequested();
 
         var isPureDeletes = batch.Puts.Count == 0 && batch.Deletes.Count > 0;
         var message = isPureDeletes
@@ -96,14 +88,14 @@ public abstract class StorageBackendBase<TKey, TValue> : IStorageBackend<TKey, T
         return ValueTask.FromException(new NotSupportedException(message));
     }
 
-    public virtual async ValueTask<bool> IsEmptyAsync(CancellationToken cancellationToken = default)
+    public virtual async ValueTask<bool> IsEmptyAsync(CancellationToken token = default)
     {
-        var keys = await KeysAsync(cancellationToken).ConfigureAwait(false);
+        var keys = await KeysAsync(token).ConfigureAwait(false);
         return keys.Count == 0;
     }
 
-    public virtual ValueTask CheckpointAsync(CancellationToken cancellationToken = default)
+    public virtual ValueTask CheckpointAsync(CancellationToken token = default)
     {
-        return FlushAsync(cancellationToken);
+        return FlushAsync(token);
     }
 }
