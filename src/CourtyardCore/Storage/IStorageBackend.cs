@@ -1,3 +1,5 @@
+using System.Diagnostics.CodeAnalysis;
+
 namespace CourtyardCore.Storage;
 
 public record StorageBatch<K, V>(IDictionary<K, V> Puts, HashSet<K> Deletes) where K : notnull
@@ -24,6 +26,7 @@ public record StorageBatch<K, V>(IDictionary<K, V> Puts, HashSet<K> Deletes) whe
     }
 }
 
+[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.Interfaces)]
 public interface IStorageBackend<TKey, TValue> where TKey : notnull
 {
     ValueTask PutAsync(TKey key, TValue value, CancellationToken token = default);

@@ -906,4 +906,46 @@ public class AccountAwareStorageBackend<V>(IStorageBackend<string, V> storageBac
     {
         return defaultAccountId;
     }
+
+    public bool WritesEntries()
+    {
+        return storageBackend.GetType()
+         .GetInterfaces()
+         .Any(x => x.IsGenericType &&
+                   x.GetGenericTypeDefinition() == typeof(IMapEntryWriter<>));
+    }
+
+    public async Task PutEntryAsync<E>(string key, string entryKey, E entryValue, CancellationToken token = default)
+    {
+        await PutEntryForAccountAsync(CurrentScope(), key, entryKey, entryValue, token);
+    }
+
+    public async Task RemoveEntryAsync(string key, string entryKey, CancellationToken token = default)
+    {
+        await RemoveEntryForAccountAsync(CurrentScope(), key, entryKey, token);
+    }
+
+    public async Task PutEntryForAccountAsync<E>(string accountId, string key, string entryKey, E entryValue, CancellationToken token = default)
+    {
+        await EntryWriter<E>().PutEntryAsync(accountId + "/" + key, entryKey, entryValue, token);
+        await ScopeWrittenAsync(accountId, token);
+    }
+
+    public async Task RemoveEntryForAccountAsync(string accountId, string key, string entryKey, CancellationToken token = default)
+    {
+        if (storageBackend is not IMapEntryRemover remover)
+        {
+            throw new NotSupportedException("This store does not persist single map entries");
+        }
+        await remover.RemoveEntryAsync(accountId + "/" + key, entryKey, token);
+    }
+
+    private IMapEntryWriter<E> EntryWriter<E>()
+    {
+        if (storageBackend is IMapEntryWriter<E> writer)
+        {
+            return writer;
+        }
+        throw new NotSupportedException("This store does not persist single map entries");
+    }
 }
