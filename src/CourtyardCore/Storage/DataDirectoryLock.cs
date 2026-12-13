@@ -1,5 +1,5 @@
 using System.Collections.Concurrent;
-using System.Globalization; 
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -14,7 +14,7 @@ namespace CourtyardCore.Storage;
 /// <para>The lock file is <c>.&lt;configPrefix&gt;.lock</c> in the directory (e.g. <c>.floci-gcp.lock</c>)
 /// and holds the owner's process ID.</para>
 /// </summary>
-public sealed class DataDirectoryLock : IDisposable
+public sealed partial class DataDirectoryLock : IDisposable
 {
     private static readonly StringComparer PathComparer =
         OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
@@ -23,14 +23,14 @@ public sealed class DataDirectoryLock : IDisposable
 
     private readonly string _key;
     private readonly FileStream _stream;
-    private readonly long _lockedLength;
+    private readonly ByteRangeLock _byteRangeLock;
     private bool _disposed;
 
-    private DataDirectoryLock(string key, FileStream stream, long lockedLength)
+    private DataDirectoryLock(string key, FileStream stream, ByteRangeLock byteRangeLock)
     {
         _key = key;
         _stream = stream;
-        _lockedLength = lockedLength;
+        _byteRangeLock = byteRangeLock;
     }
 
     /// <summary>The lock file's name for an emulator with config prefix <paramref name="configPrefix"/>.</summary>
@@ -53,7 +53,7 @@ public sealed class DataDirectoryLock : IDisposable
         string pathVariable = PersistentPathVariable(configPrefix);
         string? acquiredKey = null;
         FileStream? stream = null;
-        long lockedLength = 0;
+        ByteRangeLock? byteRangeLock = null;
 
         try
         {
@@ -76,23 +76,18 @@ public sealed class DataDirectoryLock : IDisposable
                 bufferSize: 128,
                 FileOptions.None);
 
-            // Lock a 1-byte sentinel range in addition to FileShare.None so byte-range lock semantics
-            // are active on platforms/filesystems that honor Lock/Unlock.
-            const long lockPos = 0;
-            const long lockLen = 1;
-            stream.Lock(lockPos, lockLen);
-            lockedLength = lockLen;
+            byteRangeLock = ByteRangeLock.Acquire(stream);
 
             stream.SetLength(0);
             byte[] pidBytes = Encoding.ASCII.GetBytes($"{Environment.ProcessId}\n");
             stream.Write(pidBytes, 0, pidBytes.Length);
             stream.Flush(flushToDisk: true);
 
-            return new DataDirectoryLock(acquiredKey, stream, lockedLength);
+            return new DataDirectoryLock(acquiredKey, stream, byteRangeLock);
         }
         catch (IOException ex)
         {
-            ReleaseResources(acquiredKey, stream, lockedLength);
+            ReleaseResources(acquiredKey, stream, byteRangeLock);
 
             if (IsSharingOrLockViolation(ex))
             {
@@ -106,7 +101,7 @@ public sealed class DataDirectoryLock : IDisposable
         }
         catch
         {
-            ReleaseResources(acquiredKey, stream, lockedLength);
+            ReleaseResources(acquiredKey, stream, byteRangeLock);
             throw;
         }
     }
@@ -119,7 +114,7 @@ public sealed class DataDirectoryLock : IDisposable
         }
 
         _disposed = true;
-        ReleaseResources(_key, _stream, _lockedLength);
+        ReleaseResources(_key, _stream, _byteRangeLock);
     }
 
     /// <summary>
@@ -128,7 +123,7 @@ public sealed class DataDirectoryLock : IDisposable
     public static string PersistentPathVariable(string configPrefix)
     {
         string combined = $"{configPrefix}.storage.persistent-path";
-        string sanitized = Regex.Replace(combined, "[^A-Za-z0-9]", "_");
+        string sanitized = PersistentPathRegex.Replace(combined, "_");
         return sanitized.ToUpper(CultureInfo.InvariantCulture);
     }
 
@@ -146,7 +141,7 @@ public sealed class DataDirectoryLock : IDisposable
             }
 
             string resolved = Path.GetFullPath(target.FullName);
-            if (string.Equals(resolved, current, PathComparer.Compare(resolved, current) == 0 ? StringComparison.Ordinal : StringComparison.Ordinal))
+            if (string.Equals(resolved, current, StringComparison.Ordinal))
             {
                 break;
             }
@@ -162,13 +157,11 @@ public sealed class DataDirectoryLock : IDisposable
         int hr = Marshal.GetHRForException(ex);
         int win32Error = hr & 0xFFFF;
 
-        // Windows ERROR_SHARING_VIOLATION (32) and ERROR_LOCK_VIOLATION (33)
         if (OperatingSystem.IsWindows() && (win32Error is 32 or 33))
         {
             return true;
         }
 
-        // POSIX EACCES (13) or EAGAIN / EWOULDBLOCK (11 on Linux, 35 on macOS)
         if (!OperatingSystem.IsWindows())
         {
             if (ex.InnerException is System.ComponentModel.Win32Exception w32 &&
@@ -181,21 +174,11 @@ public sealed class DataDirectoryLock : IDisposable
         return false;
     }
 
-    private static void ReleaseResources(string? key, FileStream? stream, long lockedLength)
+    private static void ReleaseResources(string? key, FileStream? stream, ByteRangeLock? byteRangeLock)
     {
         if (stream is not null)
         {
-            try
-            {
-                if (lockedLength > 0)
-                {
-                    stream.Unlock(0, lockedLength);
-                }
-            }
-            catch (IOException)
-            {
-                // Stream disposal below will release OS handles/locks.
-            }
+            byteRangeLock?.Release(stream);
 
             try
             {
@@ -217,4 +200,7 @@ public sealed class DataDirectoryLock : IDisposable
         new(
             $"Persistent storage path '{root}' is already in use by {holder}. " +
             $"Each running emulator needs its own data directory; set {pathVariable} to a separate path for this instance.");
+
+    [GeneratedRegex("[^A-Za-z0-9]")]
+    private static partial Regex PersistentPathRegex { get; }
 }
