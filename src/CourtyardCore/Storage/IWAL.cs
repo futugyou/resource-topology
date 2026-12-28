@@ -14,11 +14,16 @@ public sealed record WalRecord(
     WalOperation Op,
     ReadOnlyMemory<byte> Payload);
 
+public sealed record WalEntry(
+    ulong Sequence,
+    WalOperation Op,
+    ReadOnlyMemory<byte> Payload);
+
 public interface IWAL : IAsyncDisposable
 {
-    ValueTask AppendAsync(WalRecord record, CancellationToken token = default);
+    ValueTask<ulong> AppendAsync(WalRecord record, CancellationToken token = default);
 
-    ValueTask ReplayAsync(Func<WalRecord, ValueTask> handler, CancellationToken token = default);
+    ValueTask ReplayAsync(Func<WalEntry, ValueTask> handler, CancellationToken token = default);
 
     ValueTask FlushAsync(CancellationToken token = default);
 }
@@ -97,7 +102,7 @@ public static class WalPayloadCodec
 
     public static PutPayload DecodePut(ReadOnlyMemory<byte> payload)
     {
-        var reader = new CborReader(payload, CborConformanceMode.Lax);
+        var reader = new CborReader(payload, CborConformanceMode.Strict);
         string? key = null;
         ReadOnlyMemory<byte> valueCbor = ReadOnlyMemory<byte>.Empty;
 
@@ -113,13 +118,14 @@ public static class WalPayloadCodec
                 reader.SkipValue();
         }
         reader.ReadEndMap();
-
+        if (reader.BytesRemaining != 0)
+            throw new InvalidDataException("Trailing data in CBOR payload.");
         return new PutPayload(key ?? throw new InvalidDataException("Missing 'key'"), valueCbor);
     }
 
     public static DeletePayload DecodeDelete(ReadOnlyMemory<byte> payload)
     {
-        var reader = new CborReader(payload, CborConformanceMode.Lax);
+        var reader = new CborReader(payload, CborConformanceMode.Strict);
         string? key = null;
 
         reader.ReadStartMap();
@@ -132,13 +138,14 @@ public static class WalPayloadCodec
                 reader.SkipValue();
         }
         reader.ReadEndMap();
-
+        if (reader.BytesRemaining != 0)
+            throw new InvalidDataException("Trailing data in CBOR payload.");
         return new DeletePayload(key ?? throw new InvalidDataException("Missing 'key'"));
     }
 
     public static BatchPayload DecodeBatch(ReadOnlyMemory<byte> payload)
     {
-        var reader = new CborReader(payload, CborConformanceMode.Lax);
+        var reader = new CborReader(payload, CborConformanceMode.Strict);
         var deletes = new List<string>();
         var puts = new Dictionary<string, ReadOnlyMemory<byte>>(StringComparer.Ordinal);
 
@@ -170,7 +177,8 @@ public static class WalPayloadCodec
             }
         }
         reader.ReadEndMap();
-
+        if (reader.BytesRemaining != 0)
+            throw new InvalidDataException("Trailing data in CBOR payload.");
         return new BatchPayload(deletes, puts);
     }
 }
@@ -179,8 +187,8 @@ public sealed class FileWal : IWAL
 {
     private static readonly byte[] RecordMagic = "WAL1"u8.ToArray(); // 4 bytes
     private static readonly byte[] FileMagic = "WALH"u8.ToArray(); // 4 bytes
-    private const int HeaderSize = 8; // Magic(4) + Version(2) + Flags(2)
-    private const int FrameHeaderSize = 4 + 1 + 4; // Magic + Op + Length
+    private const int HeaderSize = 8;                  // Magic(4) + Version(2) + Flags(2)
+    private const int FrameHeaderSize = 4 + 8 + 1 + 4; // Magic(4) + Sequence(8) + Op(1) + Length(4)
     private const int CrcSize = 4;
 
     private readonly string _filePath;
@@ -190,6 +198,8 @@ public sealed class FileWal : IWAL
     private readonly SemaphoreSlim _replayGate = new(1, 1);
     private bool _isReplaying;
     private bool _disposed;
+    private ulong _lastSequence;
+    public ulong LastSequence => _lastSequence;
 
     private FileWal(string filePath, WalOptions options, FileStream stream)
     {
@@ -201,6 +211,7 @@ public sealed class FileWal : IWAL
     public static async Task<FileWal> OpenAsync(
         string filePath,
         WalOptions? options = null,
+        ulong initialSequence = 0,
         CancellationToken token = default)
     {
         options ??= new WalOptions();
@@ -218,7 +229,7 @@ public sealed class FileWal : IWAL
 
         try
         {
-            var wal = new FileWal(filePath, options, stream);
+            var wal = new FileWal(filePath, options, stream) { _lastSequence = initialSequence };
             await wal.InitializeHeaderAsync(token).ConfigureAwait(false);
             return wal;
         }
@@ -275,7 +286,22 @@ public sealed class FileWal : IWAL
             throw new NotSupportedException($"Unsupported WAL flags: {flags}");
     }
 
-    public async ValueTask AppendAsync(WalRecord record, CancellationToken token = default)
+    public ValueTask<ulong> AppendAsync(WalRecord record, CancellationToken cancellationToken = default)
+            => AppendInternalAsync(explicitSequence: null, record, cancellationToken);
+
+    public ValueTask AppendWithSequenceAsync(
+      ulong sequence,
+      WalRecord record,
+      CancellationToken cancellationToken = default)
+    {
+        if (sequence == 0)
+            throw new ArgumentOutOfRangeException(nameof(sequence), "Sequence must be >= 1.");
+        return AppendInternalAsync(sequence, record, cancellationToken).AsTask() is { } t
+            ? new ValueTask(t)
+            : ValueTask.CompletedTask;
+    }
+
+    public async ValueTask<ulong> AppendInternalAsync(ulong? explicitSequence, WalRecord record, CancellationToken token = default)
     {
         ArgumentNullException.ThrowIfNull(record);
         ThrowIfDisposed();
@@ -285,37 +311,49 @@ public sealed class FileWal : IWAL
         if (record.Payload.Length > _options.MaxRecordLength)
             throw new InvalidDataException($"WAL record payload ({record.Payload.Length} bytes) exceeds max ({_options.MaxRecordLength} bytes).");
 
-        uint length = (uint)record.Payload.Length;
-        int totalSize = FrameHeaderSize + record.Payload.Length + CrcSize;
-        byte[] frame = new byte[totalSize];
-
-        // Magic + Op + Length (Big Endian)
-        RecordMagic.CopyTo(frame.AsSpan(0, 4));
-        frame[4] = (byte)record.Op;
-        BinaryPrimitives.WriteUInt32BigEndian(frame.AsSpan(5, 4), length);
-
-        // Payload
-        record.Payload.Span.CopyTo(frame.AsSpan(FrameHeaderSize, record.Payload.Length));
-
-        // CRC32C over Magic + Op + Length + Payload
-        var crc = new Crc32(Crc32ParameterSet.Crc32C);
-        crc.Append(frame.AsSpan(0, FrameHeaderSize + record.Payload.Length));
-        uint checksum = crc.GetCurrentHashAsUInt32();
-        BinaryPrimitives.WriteUInt32BigEndian(frame.AsSpan(FrameHeaderSize + record.Payload.Length, CrcSize), checksum);
-
         await _gate.WaitAsync(token).ConfigureAwait(false);
         try
         {
-            ThrowIfDisposed();
+            ulong seq;
+            if (explicitSequence.HasValue)
+            {
+                seq = explicitSequence.Value;
+                if (seq <= _lastSequence)
+                    throw new InvalidOperationException(
+                        $"Non-monotonic sequence {seq} <= last {_lastSequence}.");
+            }
+            else
+            {
+                seq = _lastSequence + 1;
+            }
 
-            if (_isReplaying)
-                throw new InvalidOperationException("Cannot append to WAL while replay is in progress.");
+            uint length = (uint)record.Payload.Length;
+            int bodySize = FrameHeaderSize + record.Payload.Length;
+            byte[] frame = new byte[bodySize + CrcSize];
+
+            // [Magic:4][Sequence:8][Op:1][Length:4]
+            RecordMagic.CopyTo(frame.AsSpan(0, 4));
+            BinaryPrimitives.WriteUInt64BigEndian(frame.AsSpan(4, 8), seq);
+            frame[12] = (byte)record.Op;
+            BinaryPrimitives.WriteUInt32BigEndian(frame.AsSpan(13, 4), length);
+
+            // [Payload:N]
+            record.Payload.Span.CopyTo(frame.AsSpan(FrameHeaderSize, record.Payload.Length));
+
+            // [CRC32C:4] over Magic + Sequence + Op + Length + Payload
+            var crc = new Crc32(Crc32ParameterSet.Crc32C);
+            crc.Append(frame.AsSpan(0, bodySize));
+            uint checksum = crc.GetCurrentHashAsUInt32();
+            BinaryPrimitives.WriteUInt32BigEndian(frame.AsSpan(bodySize, 4), checksum);
 
             _stream.Position = _stream.Length;
             await _stream.WriteAsync(frame, token).ConfigureAwait(false);
+            _lastSequence = seq;
 
             if (_options.AutoFlush)
                 await FlushCoreAsync(token).ConfigureAwait(false);
+
+            return seq;
         }
         finally
         {
@@ -346,7 +384,7 @@ public sealed class FileWal : IWAL
     // 释放 gate
     //     |
     // 释放 replayGate
-    public async ValueTask ReplayAsync(Func<WalRecord, ValueTask> handler, CancellationToken token = default)
+    public async ValueTask ReplayAsync(Func<WalEntry, ValueTask> handler, CancellationToken token = default)
     {
         ThrowIfDisposed();
         ArgumentNullException.ThrowIfNull(handler);
@@ -376,7 +414,7 @@ public sealed class FileWal : IWAL
 
                 while (offset < replayLength)
                 {
-                    WalRecord? record = null;
+                    WalEntry? record = null;
 
                     await _gate.WaitAsync(token).ConfigureAwait(false);
                     try
@@ -401,8 +439,14 @@ public sealed class FileWal : IWAL
                             throw new InvalidDataException($"Invalid WAL frame magic at offset {offset}.");
                         }
 
-                        var op = (WalOperation)headerBuf[4];
-
+                        ulong seq = BinaryPrimitives.ReadUInt64BigEndian(headerBuf.AsSpan(4, 8)); 
+                        if (seq == 0 || (_lastSequence != 0 && seq <= _lastSequence))
+                        {
+                            await HandleTailCorruptionAsync(offset, $"Invalid sequence {seq} (last {_lastSequence}).", token).ConfigureAwait(false);
+                            break;
+                        }
+ 
+                        var op = (WalOperation)headerBuf[12];
                         if (op is not (
                             WalOperation.Put or
                             WalOperation.Delete or
@@ -411,7 +455,7 @@ public sealed class FileWal : IWAL
                             throw new InvalidDataException($"Unknown WAL op: 0x{(byte)op:X2} at offset {offset}.");
                         }
 
-                        uint length = BinaryPrimitives.ReadUInt32BigEndian(headerBuf.AsSpan(5, 4));
+                        uint length = BinaryPrimitives.ReadUInt32BigEndian(headerBuf.AsSpan(13, 4));
 
                         if (length > _options.MaxRecordLength)
                         {
@@ -457,7 +501,8 @@ public sealed class FileWal : IWAL
                             break;
                         }
 
-                        record = new WalRecord(
+                        record = new WalEntry(
+                            seq,
                             op,
                             payloadAndCrc.AsMemory(0, payloadLength));
 
