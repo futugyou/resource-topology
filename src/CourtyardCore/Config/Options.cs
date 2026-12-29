@@ -1,5 +1,6 @@
 
-using System.Xml; 
+using System.Text;
+using System.Xml;
 
 namespace CourtyardCore.Config;
 
@@ -32,7 +33,7 @@ public class CoreInitHooksConfig
 
 public class CoreJacksonConfig
 {
-    public int MaxStringLength { get; set; } = 100000000;
+    public int MaxstringLength { get; set; } = 100000000;
 }
 
 public class CoreStorageConfig
@@ -81,4 +82,67 @@ public class FlociCoreConfig
     public CoreDockerConfig Docker { get; set; } = new();
     public CoreInitHooksConfig InitHooks { get; set; } = new();
     public CoreJacksonConfig Jackson { get; set; } = new();
+}
+
+
+public sealed class PreCdiConfig
+{
+    private readonly string prefix;
+    private readonly string envPrefix;
+    private readonly Func<string, string?> environment;
+
+    PreCdiConfig(Func<string, string?> environment)
+    {
+        this.prefix = ".";
+        this.envPrefix = "";
+        this.environment = environment;
+    }
+    public static PreCdiConfig Current()
+    {
+        return new PreCdiConfig(Environment.GetEnvironmentVariable);
+    }
+
+    public string Get(string key)
+    {
+        string name = prefix + key;
+        var source = EnvironmentSource();
+        return source(name) ?? "";
+    }
+
+    public string Get(string key, string defaultValue)
+    {
+        var v = Get(key);
+        if (string.IsNullOrEmpty(v))
+        {
+            return defaultValue;
+        }
+        return v;
+    }
+
+    public string Name(string key)
+    {
+        return prefix + key;
+    }
+
+    private Func<string, string?> EnvironmentSource()
+    {
+        return name => environment(envPrefix + EnvironmentName(name.Substring(prefix.Length)));
+    }
+
+    public static string EnvironmentName(string name)
+    {
+        var result = new StringBuilder(name.Length);
+        foreach (var c in name)
+        {
+            if (char.IsLetterOrDigit(c))
+            {
+                result.Append(c);
+            }
+            else
+            {
+                result.Append('_');
+            }
+        }
+        return result.ToString().ToUpper();
+    }
 }
