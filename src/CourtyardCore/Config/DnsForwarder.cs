@@ -262,9 +262,6 @@ public class DnsForwarder
         return addresses[0];
     }
 
-    private static long NsToTicks(long ns) => ns / TimeSpan.NanosecondsPerTick;
-    private static TimeSpan TicksToTimeSpan(long ticks) => TimeSpan.FromTicks(Math.Max(1, ticks));
-
     /// <summary>
     /// True when the datagram answers this query: same transaction ID, QR bit set, the same question
     /// count, and the query's question echoed back. The name is compared ignoring ASCII case, like
