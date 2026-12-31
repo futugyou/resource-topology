@@ -50,7 +50,7 @@
     <PackageVersion Include="Dapr.AspNetCore" Version="1.19.1" />
     <PackageVersion Include="Dapr.Extensions.Configuration" Version="1.19.1" />
     <PackageVersion Include="Dapr.Workflow" Version="1.19.1" />
-    <PackageVersion Include="CommunityToolkit.Aspire.Hosting.Dapr" Version="13.0.0" />
+    <PackageVersion Include="CommunityToolkit.Aspire.Hosting.Dapr" Version="17.0.2" />
 
     <!-- AWS -->    
     <PackageVersion Include="AWSSDK.ConfigService" Version="4.1.100.1" />
