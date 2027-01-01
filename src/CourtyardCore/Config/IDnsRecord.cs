@@ -2,6 +2,7 @@
 
 namespace CourtyardCore.Config;
 
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Globalization;
 using System.Net;
@@ -19,6 +20,9 @@ public enum DnsRecord
 public interface IDnsRecord
 {
     DnsRecord Type();
+
+    /// <summary>Writes the rdata into <paramref name="destination"/> and returns the number of bytes written.</summary>
+    int WriteTo(Span<byte> destination);
 
     /// <summary>The rdata. Throws <see cref="ArgumentException"/> when the value cannot be written.</summary>
     byte[] Data();
@@ -47,21 +51,53 @@ public static class DnsRecords
 
         public DnsRecord Type() => RecordType;
 
-        public byte[] Data() =>
-            RecordType == DnsRecord.TYPE_AAAA
-                ? Ipv6Bytes(Value)
-                : IPAddress.Parse(Value).GetAddressBytes();
+        public int WriteTo(Span<byte> destination)
+        {
+            if (RecordType == DnsRecord.TYPE_AAAA)
+            {
+                return WriteIpv6Bytes(Value, destination);
+            }
+
+            IPAddress ip = IPAddress.Parse(Value);
+            if (!ip.TryWriteBytes(destination, out int bytesWritten))
+            {
+                throw new ArgumentException("Destination buffer is too small.", nameof(destination));
+            }
+
+            return bytesWritten;
+        }
+
+        public byte[] Data()
+        {
+            byte[] buffer = new byte[RecordType == DnsRecord.TYPE_AAAA ? 16 : 4];
+            int written = WriteTo(buffer);
+            return written == buffer.Length ? buffer : buffer[..written];
+        }
 
         public static byte[] Ipv6Bytes(string literal)
+        {
+            byte[] buffer = new byte[16];
+            int written = WriteIpv6Bytes(literal, buffer);
+            return written == buffer.Length ? buffer : buffer[..written];
+        }
+
+        private static int WriteIpv6Bytes(string literal, Span<byte> destination)
         {
             if (!IPAddress.TryParse(literal, out IPAddress? address))
             {
                 throw new ArgumentException($"Invalid IPv6 literal: {literal}", nameof(literal));
             }
 
-            return address.AddressFamily == AddressFamily.InterNetworkV6
-                ? address.GetAddressBytes()
-                : address.MapToIPv6().GetAddressBytes();
+            IPAddress target = address.AddressFamily == AddressFamily.InterNetworkV6
+                ? address
+                : address.MapToIPv6();
+
+            if (!target.TryWriteBytes(destination, out int bytesWritten))
+            {
+                throw new ArgumentException("Destination buffer is too small.", nameof(destination));
+            }
+
+            return bytesWritten;
         }
 
         private static bool MatchesType(DnsRecord recordType, IPAddress ip) =>
@@ -77,12 +113,16 @@ public static class DnsRecords
     {
         public DnsRecord Type() => DnsRecord.TYPE_CNAME;
 
+        public int WriteTo(Span<byte> destination) => DnsPackets.EncodeName(Target, destination);
+
         public byte[] Data() => EncodeDomainName(Target);
     }
 
     public sealed record Ns(string Target) : IDnsRecord
     {
         public DnsRecord Type() => DnsRecord.TYPE_NS;
+
+        public int WriteTo(Span<byte> destination) => DnsPackets.EncodeName(Target, destination);
 
         public byte[] Data() => EncodeDomainName(Target);
     }
@@ -95,7 +135,7 @@ public static class DnsRecords
         /// <summary>The MINIMUM field, which with the SOA's own TTL bounds how long a negative answer is cached (RFC 2308).</summary>
         public uint Minimum() => ParseUInt32(SplitFields()[6]);
 
-        public byte[] Data()
+        public int WriteTo(Span<byte> destination)
         {
             string[] fields = SplitFields();
 
@@ -107,9 +147,13 @@ public static class DnsRecords
             int mailboxLen = DnsPackets.EncodeName(fields[1], mailboxBuf);
             ReadOnlySpan<byte> mailbox = mailboxBuf[..mailboxLen];
 
-            byte[] result = new byte[primaryLen + mailboxLen + sizeof(uint) * 5];
-            Span<byte> span = result;
+            int totalLen = primaryLen + mailboxLen + sizeof(uint) * 5;
+            if (destination.Length < totalLen)
+            {
+                throw new ArgumentException("Destination buffer is too small.", nameof(destination));
+            }
 
+            Span<byte> span = destination;
             primary.CopyTo(span);
             span = span[primaryLen..];
 
@@ -122,7 +166,23 @@ public static class DnsRecords
                 span = span[sizeof(uint)..];
             }
 
-            return result;
+            return totalLen;
+        }
+
+        public byte[] Data()
+        {
+            string[] fields = SplitFields();
+            int maxLen = fields[0].Length + fields[1].Length + 4 + sizeof(uint) * 5;
+            byte[] rented = ArrayPool<byte>.Shared.Rent(maxLen);
+            try
+            {
+                int written = WriteTo(rented);
+                return rented.AsSpan(0, written).ToArray();
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(rented);
+            }
         }
 
         private string[] SplitFields()
