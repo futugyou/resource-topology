@@ -24,6 +24,13 @@ public interface IDnsRecord
     /// <summary>Writes the rdata into <paramref name="destination"/> and returns the number of bytes written.</summary>
     int WriteTo(Span<byte> destination);
 
+    /// <summary>
+    /// Attempts to write the rdata into <paramref name="destination"/>.
+    /// Returns <see langword="false"/> only when <paramref name="destination"/> is too small;
+    /// invalid record data still throws <see cref="ArgumentException"/>.
+    /// </summary>
+    bool TryWriteTo(Span<byte> destination, out int bytesWritten);
+
     /// <summary>The rdata. Throws <see cref="ArgumentException"/> when the value cannot be written.</summary>
     byte[] Data();
 }
@@ -53,18 +60,29 @@ public static class DnsRecords
 
         public int WriteTo(Span<byte> destination)
         {
-            if (RecordType == DnsRecord.TYPE_AAAA)
-            {
-                return WriteIpv6Bytes(Value, destination);
-            }
-
-            IPAddress ip = IPAddress.Parse(Value);
-            if (!ip.TryWriteBytes(destination, out int bytesWritten))
+            if (!TryWriteTo(destination, out int written))
             {
                 throw new ArgumentException("Destination buffer is too small.", nameof(destination));
             }
 
-            return bytesWritten;
+            return written;
+        }
+
+        public bool TryWriteTo(Span<byte> destination, out int bytesWritten)
+        {
+            if (RecordType == DnsRecord.TYPE_AAAA)
+            {
+                return TryWriteIpv6Bytes(Value, destination, out bytesWritten);
+            }
+
+            IPAddress ip = IPAddress.Parse(Value);
+            if (!ip.TryWriteBytes(destination, out bytesWritten))
+            {
+                bytesWritten = 0;
+                return false;
+            }
+
+            return true;
         }
 
         public byte[] Data()
@@ -77,11 +95,15 @@ public static class DnsRecords
         public static byte[] Ipv6Bytes(string literal)
         {
             byte[] buffer = new byte[16];
-            int written = WriteIpv6Bytes(literal, buffer);
+            if (!TryWriteIpv6Bytes(literal, buffer, out int written))
+            {
+                throw new ArgumentException($"Invalid IPv6 literal: {literal}", nameof(literal));
+            }
+
             return written == buffer.Length ? buffer : buffer[..written];
         }
 
-        private static int WriteIpv6Bytes(string literal, Span<byte> destination)
+        private static bool TryWriteIpv6Bytes(string literal, Span<byte> destination, out int bytesWritten)
         {
             if (!IPAddress.TryParse(literal, out IPAddress? address))
             {
@@ -92,12 +114,13 @@ public static class DnsRecords
                 ? address
                 : address.MapToIPv6();
 
-            if (!target.TryWriteBytes(destination, out int bytesWritten))
+            if (!target.TryWriteBytes(destination, out bytesWritten))
             {
-                throw new ArgumentException("Destination buffer is too small.", nameof(destination));
+                bytesWritten = 0;
+                return false;
             }
 
-            return bytesWritten;
+            return true;
         }
 
         private static bool MatchesType(DnsRecord recordType, IPAddress ip) =>
@@ -115,6 +138,9 @@ public static class DnsRecords
 
         public int WriteTo(Span<byte> destination) => DnsPackets.EncodeName(Target, destination);
 
+        public bool TryWriteTo(Span<byte> destination, out int bytesWritten)
+            => DnsPackets.TryEncodeName(Target, destination, out bytesWritten);
+
         public byte[] Data() => EncodeDomainName(Target);
     }
 
@@ -123,6 +149,9 @@ public static class DnsRecords
         public DnsRecord Type() => DnsRecord.TYPE_NS;
 
         public int WriteTo(Span<byte> destination) => DnsPackets.EncodeName(Target, destination);
+
+        public bool TryWriteTo(Span<byte> destination, out int bytesWritten)
+            => DnsPackets.TryEncodeName(Target, destination, out bytesWritten);
 
         public byte[] Data() => EncodeDomainName(Target);
     }
@@ -137,36 +166,62 @@ public static class DnsRecords
 
         public int WriteTo(Span<byte> destination)
         {
-            string[] fields = SplitFields();
-
-            Span<byte> primaryBuf = stackalloc byte[fields[0].Length + 2];
-            int primaryLen = DnsPackets.EncodeName(fields[0], primaryBuf);
-            ReadOnlySpan<byte> primary = primaryBuf[..primaryLen];
-
-            Span<byte> mailboxBuf = stackalloc byte[fields[1].Length + 2];
-            int mailboxLen = DnsPackets.EncodeName(fields[1], mailboxBuf);
-            ReadOnlySpan<byte> mailbox = mailboxBuf[..mailboxLen];
-
-            int totalLen = primaryLen + mailboxLen + sizeof(uint) * 5;
-            if (destination.Length < totalLen)
+            if (!TryWriteTo(destination, out int written))
             {
                 throw new ArgumentException("Destination buffer is too small.", nameof(destination));
             }
 
-            Span<byte> span = destination;
-            primary.CopyTo(span);
-            span = span[primaryLen..];
+            return written;
+        }
 
-            mailbox.CopyTo(span);
-            span = span[mailboxLen..];
+        public bool TryWriteTo(Span<byte> destination, out int bytesWritten)
+        {
+            bytesWritten = 0;
+            string[] fields = SplitFields();
 
-            for (int i = 2; i < fields.Length; i++)
+            Span<byte> primaryBuf = stackalloc byte[fields[0].Length + 2];
+            if (!DnsPackets.TryEncodeName(fields[0], primaryBuf, out int primaryLen))
             {
-                BinaryPrimitives.WriteUInt32BigEndian(span, ParseUInt32(fields[i]));
-                span = span[sizeof(uint)..];
+                throw new ArgumentException($"Invalid SOA primary name: {fields[0]}", nameof(Value));
             }
 
-            return totalLen;
+            Span<byte> mailboxBuf = stackalloc byte[fields[1].Length + 2];
+            if (!DnsPackets.TryEncodeName(fields[1], mailboxBuf, out int mailboxLen))
+            {
+                throw new ArgumentException($"Invalid SOA mailbox name: {fields[1]}", nameof(Value));
+            }
+
+            uint serial = ParseUInt32(fields[2]);
+            uint refresh = ParseUInt32(fields[3]);
+            uint retry = ParseUInt32(fields[4]);
+            uint expire = ParseUInt32(fields[5]);
+            uint minimum = ParseUInt32(fields[6]);
+
+            int totalLen = primaryLen + mailboxLen + sizeof(uint) * 5;
+            if (destination.Length < totalLen)
+            {
+                return false;
+            }
+
+            Span<byte> span = destination;
+            primaryBuf[..primaryLen].CopyTo(span);
+            span = span[primaryLen..];
+
+            mailboxBuf[..mailboxLen].CopyTo(span);
+            span = span[mailboxLen..];
+
+            BinaryPrimitives.WriteUInt32BigEndian(span, serial);
+            span = span[sizeof(uint)..];
+            BinaryPrimitives.WriteUInt32BigEndian(span, refresh);
+            span = span[sizeof(uint)..];
+            BinaryPrimitives.WriteUInt32BigEndian(span, retry);
+            span = span[sizeof(uint)..];
+            BinaryPrimitives.WriteUInt32BigEndian(span, expire);
+            span = span[sizeof(uint)..];
+            BinaryPrimitives.WriteUInt32BigEndian(span, minimum);
+
+            bytesWritten = totalLen;
+            return true;
         }
 
         public byte[] Data()

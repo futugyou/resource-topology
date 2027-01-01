@@ -84,7 +84,28 @@ public class DnsPackets
     // ReadOnlySpan<byte> encoded = buf[..written];
     public static int EncodeName(string name, Span<byte> destination)
     {
+        if (!TryEncodeName(name, destination, out int written, out bool bufferTooSmall))
+        {
+            throw bufferTooSmall
+                ? new ArgumentException("Destination buffer is too small.", nameof(destination))
+                : new ArgumentException($"Invalid DNS name: {name}", nameof(name));
+        }
+
+        return written;
+    }
+
+    public static bool TryEncodeName(string name, Span<byte> destination, out int bytesWritten)
+        => TryEncodeName(name, destination, out bytesWritten, out _);
+
+    private static bool TryEncodeName(
+        string name,
+        Span<byte> destination,
+        out int bytesWritten,
+        out bool bufferTooSmall)
+    {
         ArgumentNullException.ThrowIfNull(name);
+        bytesWritten = 0;
+        bufferTooSmall = false;
 
         ReadOnlySpan<char> normalized = name.EndsWith('.')
             ? name.AsSpan(0, name.Length - 1)
@@ -92,7 +113,7 @@ public class DnsPackets
 
         if (normalized.IsEmpty || normalized.Length > 253)
         {
-            throw new ArgumentException($"Invalid DNS name: {name}", nameof(name));
+            return false;
         }
 
         int pos = 0;
@@ -107,13 +128,14 @@ public class DnsPackets
 
             if (label.IsEmpty || label.Length > 63 || !Ascii.IsValid(label))
             {
-                throw new ArgumentException($"Invalid DNS label: {label}", nameof(name));
+                return false;
             }
 
             int needed = 1 + label.Length;
             if (destination.Length - pos < needed + 1)
             {
-                throw new ArgumentException("Destination buffer is too small.", nameof(destination));
+                bufferTooSmall = true;
+                return false;
             }
 
             destination[pos++] = (byte)label.Length;
@@ -129,6 +151,7 @@ public class DnsPackets
         }
 
         destination[pos++] = 0;
-        return pos;
+        bytesWritten = pos;
+        return true;
     }
 }
