@@ -1,5 +1,4 @@
 
-
 namespace CourtyardCore.Config;
 
 using System.Buffers;

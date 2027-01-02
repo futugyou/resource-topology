@@ -5,7 +5,7 @@ namespace CourtyardCore.Config;
 
 public class DnsQuery
 {
-    const int HeaderLength = 12;
+    public const int HeaderLength = 12;
     private const int LegacyPayload = 512;
     private const int TypeOpt = 41;
 
@@ -84,30 +84,30 @@ public class DnsQuery
     }
 
     // The two flag bytes of the header, as an unsigned 16-bit value.
-    int Flags()
+    public int Flags()
     {
         return flags;
     }
 
     // The packet as it arrived, to forward it.
-    byte[] Packet()
+    public byte[] Packet()
     {
         return packet;
     }
 
-    int QuestionEnd()
+    public int QuestionEnd()
     {
         return questionEnd;
     }
 
     // The longest reply the client accepts.
-    int PayloadSize()
+    public int PayloadSize()
     {
         return payloadSize;
     }
 
     // Whether the query carries an EDNS version 0 OPT record, which the reply then carries too.
-    bool HasEdns()
+    public bool HasEdns()
     {
         return edns;
     }
